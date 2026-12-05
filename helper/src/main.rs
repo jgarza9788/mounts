@@ -403,8 +403,32 @@ const MAX_CONFIG: u64 = 1 << 20;
 /// Directory listings are counted/scanned only this far: a huge or hostile share can't stall us.
 const MAX_ENTRIES: usize = 100_000;
 
+/// The optional listing gets this long. A stalled share must not hold up the test or the
+/// cleanup of its temporary mount, so the read runs on a worker we stop waiting for.
+const COUNT_DEADLINE: Duration = Duration::from_secs(3);
+
 fn count_capped(dir: &Path) -> Option<usize> {
-    fs::read_dir(dir).ok().map(|rd| rd.take(MAX_ENTRIES).count())
+    count_capped_within(dir, COUNT_DEADLINE)
+}
+
+/// Run `work` on a worker thread and wait at most `deadline` for its answer. A worker stuck in
+/// an uninterruptible read is abandoned: the helper is a short-lived process and the caller
+/// detaches the mount lazily afterwards.
+fn bounded<T: Send + 'static>(deadline: Duration, work: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("mounts-bounded".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .ok()?;
+    rx.recv_timeout(deadline).ok().flatten()
+}
+
+/// Count entries of `dir` (up to MAX_ENTRIES), giving up after `deadline`.
+fn count_capped_within(dir: &Path, deadline: Duration) -> Option<usize> {
+    let dir = dir.to_path_buf();
+    bounded(deadline, move || fs::read_dir(&dir).ok().map(|rd| rd.take(MAX_ENTRIES).count()))
 }
 
 /// SIGKILL a whole process group (the child led it, see `run_with`). Only used on timeout:
@@ -1495,6 +1519,35 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bounded_returns_a_fast_answer() {
+        assert_eq!(bounded(Duration::from_secs(2), || Some(7usize)), Some(7));
+    }
+
+    #[test]
+    fn bounded_gives_up_on_a_stalled_worker() {
+        let start = Instant::now();
+        let r = bounded(Duration::from_millis(100), || {
+            std::thread::sleep(Duration::from_secs(5));
+            Some(1usize)
+        });
+        assert_eq!(r, None);
+        assert!(start.elapsed() < Duration::from_secs(2), "must not wait for the worker");
+    }
+
+    #[test]
+    fn count_capped_counts_and_tolerates_missing_dirs() {
+        let d = std::env::temp_dir().join(format!("mounts-count-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        for i in 0..3 {
+            fs::write(d.join(format!("f{i}")), b"").unwrap();
+        }
+        assert_eq!(count_capped_within(&d, Duration::from_secs(2)), Some(3));
+        let _ = fs::remove_dir_all(&d);
+        assert_eq!(count_capped_within(&d, Duration::from_secs(2)), None);
+    }
+
     use super::*;
 
     fn conn(protocol: &str) -> Connection {
