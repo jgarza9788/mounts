@@ -77,10 +77,10 @@ Check that the attested commit is the one you checked out.
 
 | | |
 |---|---|
-| Release | [`v1.1.4`](https://github.com/jgarza9788/mounts/releases/tag/v1.1.4) |
-| Source commit | `91e021eccaac6271a42f1dd694e00877c2c04f3a` |
-| SHA-256 | `c00c887c74b001dc206daab2779148b1d0b03dd3f4748a78cea90dd46a21b4ed` |
-| Build | [GitHub Actions run](https://github.com/jgarza9788/mounts/actions/runs/41566875123), `release.yml` at `refs/tags/v1.1.4`, GitHub-hosted runner |
+| Release | [`v1.1.7`](https://github.com/jgarza9788/mounts/releases/tag/v1.1.7) |
+| Source commit | `7b748a1f159467837712d61611005d7e4243bced` |
+| SHA-256 | `e078cb18d3d7b7d7ed019855f3d54915a48c007a2c880bff0b1cbfb976097a56` |
+| Build | [GitHub Actions run](https://github.com/jgarza9788/mounts/actions/runs/47514593096), `release.yml` at `refs/tags/v1.1.7`, GitHub-hosted runner |
 
 `bin/mountsctl` is the release asset, byte for byte. The commit that adds it comes after
 the attested source commit and changes only that file, this note and `docs/todo.md`. Check with
