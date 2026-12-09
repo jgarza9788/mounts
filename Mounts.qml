@@ -189,10 +189,14 @@ Item {
       // produced any output for the collector below.
       property bool answered: false
       property int idleTicks: 0
+      // Optional deadline (ms). A helper stuck on a stalled share is stopped and answered
+      // as an error instead of piling up behind the next poll. 0 = no deadline.
+      property int timeoutMs: 0
       function finish(r) {
         if (p.answered) return;
         p.answered = true;
         p.watchdog.stop();
+        p.deadline.stop();
         if (p.done) p.done(r);
         p.destroy();
       }
@@ -202,6 +206,13 @@ Item {
           if (p.running) { p.idleTicks = 0; return; }
           // Two ticks, so output still on its way after the exit gets to arrive first.
           if (++p.idleTicks >= 2) p.finish({ error: "mountsctl couldn't run — build it with ./build.sh in the plugin folder" });
+        }
+      }
+      property Timer deadline: Timer {
+        interval: Math.max(1, p.timeoutMs); repeat: false
+        onTriggered: {
+          p.running = false;   // SIGTERM; destroy() in finish() reaps what is left
+          p.finish({ error: "mountsctl timed out" });
         }
       }
       onStarted: {
@@ -224,15 +235,26 @@ Item {
       }
     }
   }
-  function ctlRun(args, stdinJson, done) {
-    var p = procFactory.createObject(root, { command: [root.ctl].concat(args), done: done, input: stdinJson });
+  function ctlRun(args, stdinJson, done, timeoutMs) {
+    var p = procFactory.createObject(root, { command: [root.ctl].concat(args), done: done, input: stdinJson, timeoutMs: timeoutMs || 0 });
     p.running = true;
     p.watchdog.start();
+    if (p.timeoutMs > 0) p.deadline.start();
   }
 
+  // One list helper at a time, with a deadline: the 5 s poll must not stack helpers behind
+  // a stalled share. A refresh asked for while one runs (after a mount, say) is remembered
+  // and runs once when the current one ends.
+  property bool listBusy: false
+  property bool listQueued: false
+  readonly property int listTimeoutMs: 4000
   function refresh() {
+    if (root.listBusy) { root.listQueued = true; return; }
+    root.listBusy = true;
     var seq = ++root.refreshSeq;
     ctlRun(["list"], undefined, function (r) {
+      root.listBusy = false;
+      if (root.listQueued) { root.listQueued = false; Qt.callLater(root.refresh); }
       if (seq !== root.refreshSeq) return;
       root.listError = r.error ? String(r.error) : "";
       if (r.error) return;
@@ -245,7 +267,7 @@ Item {
       var json = JSON.stringify(list);
       if (json !== root.connectionsJson) { root.connectionsJson = json; root.connections = list; }
       root.loaded = true;
-    });
+    }, root.listTimeoutMs);
   }
   function refreshDeps() {
     ctlRun(["deps"], undefined, function (r) {
